@@ -1,0 +1,16 @@
+{
+  "jump": "npu-jump",
+  "ciHosts": [],
+  "servers": {
+    "101": {
+      "host": "192.0.2.101",
+      "user": "your_account",
+      "port": 22
+    },
+    "102": {
+      "host": "192.0.2.102",
+      "user": "your_account",
+      "port": 22
+    }
+  }
+}

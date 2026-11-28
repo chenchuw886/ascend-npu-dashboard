@@ -1,0 +1,619 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>昇腾 NPU 集群实时看板</title>
+<style>
+  :root {
+    --bg: #0f141b;
+    --card: #161d27;
+    --card-hover: #1b2430;
+    --border: #263242;
+    --text: #e6edf3;
+    --muted: #8b9bb0;
+    --free: #22c55e;
+    --free-bg: rgba(34, 197, 94, 0.14);
+    --sched: #f59e0b;
+    --sched-bg: rgba(245, 158, 11, 0.15);
+    --ccw: #38bdf8;
+    --ccw-bg: rgba(56, 189, 248, 0.15);
+    --busy: #ef4444;
+    --busy-bg: rgba(239, 68, 68, 0.15);
+    --partial: #60a5fa;
+    --partial-bg: rgba(96, 165, 250, 0.15);
+    --err: #a855f7;
+    --err-bg: rgba(168, 85, 247, 0.16);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(15, 20, 27, 0.94);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 18px;
+  }
+  .top-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--free);
+    box-shadow: 0 0 8px var(--free);
+  }
+  .dot.paused { background: var(--sched); box-shadow: none; }
+  .dot.offline { background: var(--busy); box-shadow: none; }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn {
+    background: #1d2633;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn:hover { background: #263244; }
+  .btn.active {
+    background: #2563eb;
+    border-color: #3b82f6;
+    color: #fff;
+  }
+  .btn.warn.active {
+    background: #b45309;
+    border-color: #f59e0b;
+  }
+  .summary-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255,255,255,0.06);
+  }
+  .stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .stats b { color: var(--text); font-weight: 600; }
+  .stats .c-free { color: var(--free); }
+  .stats .c-sched { color: var(--sched); }
+  .stats .c-partial { color: var(--partial); }
+  .stats .c-busy { color: var(--busy); }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted);
+    padding: 8px 18px 0;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+  main {
+    padding: 14px 18px 36px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(390px, 100%), 1fr));
+    gap: 12px;
+  }
+  .card {
+    container-type: inline-size;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    transition: border-color 0.15s;
+  }
+  .card.st-idle { border-color: rgba(34, 197, 94, 0.45); }
+  .card.st-sched_only { border-color: rgba(245, 158, 11, 0.5); }
+  .card.st-partial { border-color: rgba(96, 165, 250, 0.35); }
+  .card.st-error { border-color: rgba(168, 85, 247, 0.45); }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .host-id {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .host-num {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+  .host-ip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .b-idle { background: var(--free-bg); color: var(--free); }
+  .b-sched_only { background: var(--sched-bg); color: var(--sched); }
+  .b-partial { background: var(--partial-bg); color: var(--partial); }
+  .b-busy { background: var(--busy-bg); color: var(--busy); }
+  .b-connecting { background: rgba(148,163,184,0.16); color: #94a3b8; }
+  .b-error { background: var(--err-bg); color: #d8b4fe; }
+  .b-ci { background: rgba(148,163,184,0.15); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.3); }
+
+  .meta-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--muted);
+    gap: 8px;
+  }
+  .dies-grid {
+    --die-line-height: 12px;
+    --die-padding: 2px;
+    display: grid;
+    grid-template-columns: max-content repeat(8, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .die-key, .die {
+    border: 1px solid transparent;
+    line-height: var(--die-line-height);
+  }
+  .die-key {
+    padding-block: var(--die-padding);
+    color: var(--muted);
+    font-size: 9px;
+    white-space: nowrap;
+  }
+  .die-key span { display: block; }
+  .die-key-narrow { display: none; }
+  @container (max-width: 335px) {
+    .dies-grid { grid-template-columns: max-content repeat(4, minmax(0, 1fr)); }
+    .die-key-narrow { display: block; }
+  }
+  .die {
+    border-radius: 5px;
+    padding: var(--die-padding) 1px;
+    text-align: center;
+    font-size: 10px;
+    cursor: default;
+  }
+  .die.d-free { background: var(--free-bg); border-color: rgba(34,197,94,0.3); color: #86efac; }
+  .die.d-sched { background: var(--sched-bg); border-color: rgba(245,158,11,0.4); color: #fcd34d; }
+  .die.d-ccw { background: var(--ccw-bg); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
+  .die.d-busy { background: var(--busy-bg); border-color: rgba(239,68,68,0.35); color: #fca5a5; }
+  .die .d-id {
+    display: block;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .die .d-pct {
+    display: block;
+    font-size: 9px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .die .d-hbm { opacity: 0.85; }
+
+  .containers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-height: 20px;
+  }
+  .chip {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: #1e293b;
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip.c-sched { background: var(--sched-bg); border-color: rgba(245,158,11,0.4); color: #fcd34d; }
+  .chip.c-ccw { background: var(--ccw-bg); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
+  .chip.c-free { background: transparent; border: none; color: var(--muted); padding-left: 0; }
+
+  .card-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 4px;
+    border-top: 1px solid rgba(255,255,255,0.05);
+    font-size: 11px;
+  }
+  .link-btn {
+    background: none;
+    border: none;
+    color: #60a5fa;
+    cursor: pointer;
+    padding: 0;
+    font-size: 11px;
+  }
+  .link-btn:hover { text-decoration: underline; }
+  .err-box {
+    background: var(--err-bg);
+    color: #e9d5ff;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    word-break: break-all;
+  }
+  pre.raw {
+    margin: 4px 0 0;
+    padding: 8px;
+    background: #0b0f14;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    line-height: 1.35;
+    overflow-x: auto;
+    max-height: 360px;
+    color: #cbd5e1;
+  }
+  .card.expanded {
+    grid-column: 1 / -1;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="top-row">
+    <div class="title">
+      <span id="connDot" class="dot"></span>
+      <span>昇腾 NPU 实时监控看板</span>
+    </div>
+    <div class="controls">
+      <span style="color:var(--muted);font-size:12px;">刷新间隔:</span>
+      <button class="btn iv-btn" data-ms="1000">1s</button>
+      <button class="btn iv-btn" data-ms="2000">2s</button>
+      <button class="btn iv-btn" data-ms="3000">3s</button>
+      <button class="btn iv-btn" data-ms="5000">5s</button>
+      <button class="btn iv-btn" data-ms="10000">10s</button>
+      <button id="pauseBtn" class="btn warn">暂停</button>
+      <button id="refreshBtn" class="btn">立即刷新</button>
+    </div>
+  </div>
+  <div class="summary-bar">
+    <div class="stats" id="summaryStats">正在连接服务器...</div>
+    <div class="filters">
+      <button class="btn flt-btn active" data-flt="all">全部</button>
+      <button class="btn flt-btn" data-flt="usable">可立即使用 (空闲/npu_sched_)</button>
+      <button class="btn flt-btn" data-flt="free_die" title="有空闲 Die 或仅被 npu_sched_ 占用的 Die">有可用 Die</button>
+      <button class="btn" id="hideCiBtn">隐藏 CI 机</button>
+      <button class="btn" id="sortBtn">按可用度排序</button>
+    </div>
+  </div>
+</header>
+
+<div class="legend">
+  <span><i class="sw" style="background:var(--free)"></i>空闲 Die</span>
+  <span><i class="sw" style="background:var(--sched)"></i>仅 npu_sched_ 占用</span>
+  <span><i class="sw" style="background:var(--ccw)"></i>指定容器占用</span>
+  <span><i class="sw" style="background:var(--busy)"></i>其他任务占用</span>
+  <span style="margin-left:auto" id="memInfo">本机内存: --</span>
+</div>
+
+<main id="grid"></main>
+
+<script>
+const hostsMap = new Map();
+let pollIntervalMs = 3000;
+let paused = false;
+let memStats = null;
+let currentFilter = "all";
+let hideCi = false;
+let sortByAvail = false;
+const expandedIds = new Set();
+
+const STATUS_LABEL = {
+  idle: "全空闲",
+  sched_only: "仅 npu_sched_",
+  partial: "部分空闲",
+  busy: "满载",
+  connecting: "连接中",
+  error: "异常",
+};
+const STATUS_RANK = { idle: 0, sched_only: 1, partial: 2, busy: 3, connecting: 4, error: 5 };
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtTime(ts) {
+  if (!ts) return "--:--:--";
+  const d = new Date(ts);
+  return d.toTimeString().slice(0, 8);
+}
+
+function updateControls() {
+  document.querySelectorAll(".iv-btn").forEach((b) => {
+    b.classList.toggle("active", !paused && Number(b.dataset.ms) === pollIntervalMs);
+  });
+  const pauseBtn = document.getElementById("pauseBtn");
+  pauseBtn.classList.toggle("active", paused);
+  pauseBtn.textContent = paused ? "继续" : "暂停";
+  const dot = document.getElementById("connDot");
+  dot.classList.toggle("paused", paused);
+  if (memStats) {
+    document.getElementById("memInfo").textContent =
+      `本机内存: ${memStats.totalRssMB} MB (Node ${memStats.nodeRssMB} MB + ${memStats.childCount} 个 ssh/wsCli 子进程 ${memStats.childrenRssMB} MB)`;
+  }
+}
+
+function renderSummary() {
+  const list = [...hostsMap.values()];
+  let idle = 0, sched = 0, partial = 0, busy = 0, err = 0;
+  let totalDies = 0, freeDies = 0, schedDies = 0;
+  for (const h of list) {
+    if (h.status === "idle") idle++;
+    else if (h.status === "sched_only") sched++;
+    else if (h.status === "partial") partial++;
+    else if (h.status === "busy") busy++;
+    else if (h.status === "error") err++;
+    totalDies += h.totalDies || 0;
+    freeDies += h.freeDies || 0;
+    schedDies += h.schedOnlyDies || 0;
+  }
+  document.getElementById("summaryStats").innerHTML = `
+    <span>机器: <b>${list.length}</b></span>
+    <span class="c-free">全空闲: <b>${idle}</b></span>
+    <span class="c-sched">仅 npu_sched_: <b>${sched}</b></span>
+    <span class="c-partial">部分空闲: <b>${partial}</b></span>
+    <span class="c-busy">满载: <b>${busy}</b></span>
+    ${err ? `<span style="color:#d8b4fe">异常: <b>${err}</b></span>` : ""}
+    <span>Die 总数 <b>${totalDies}</b> · 空闲 <b>${freeDies}</b> · 仅 npu_sched_ 占用 <b>${schedDies}</b></span>
+  `;
+}
+
+function renderCard(h) {
+  const expanded = expandedIds.has(h.id);
+  const diesHtml = h.dies && h.dies.length
+    ? `<div class="dies-grid">${h.dies
+        .map((d, index) => {
+          const rowOffset = index % 8;
+          const rowLabels = rowOffset === 0 || rowOffset === 4
+            ? `<div class="die-key${rowOffset === 4 ? " die-key-narrow" : ""}" aria-hidden="true"><span>Die ID</span><span>HBM</span><span>AI Core</span></div>`
+            : "";
+          const procTip = d.procs.length
+            ? d.procs.map((p) => `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB)`).join("\n")
+            : "空闲";
+          const aiCorePct = Number.isFinite(d.aiCore) ? `${d.aiCore}%` : "—";
+          const metrics = `Die ID ${d.phyId}，HBM ${d.memPct}%，AI Core ${aiCorePct}`;
+          const tip = `NPU ${d.npuId} Chip ${d.chipId} (Phy ${d.phyId})\nHBM: ${d.memUsed}/${d.memTotal} MB (${d.memPct}%)\nAI Core: ${aiCorePct} | Temp: ${d.temp}C | Power: ${d.power}W\n${procTip}`;
+          return `${rowLabels}<div class="die d-${d.state}" role="group" aria-label="${esc(metrics)}" title="${esc(tip)}">
+            <span class="d-id">${esc(d.phyId)}</span>
+            <span class="d-pct d-hbm">${d.memPct}%</span>
+            <span class="d-pct">${aiCorePct}</span>
+          </div>`;
+        })
+        .join("")}</div>`
+    : "";
+
+  let containersHtml = "";
+  if (h.containers && h.containers.length) {
+    const nonSched = h.containers.filter((c) => !c.isSched);
+    const schedList = h.containers.filter((c) => c.isSched);
+    const chips = nonSched.map((c) => {
+      const cls = c.isCcw ? "c-ccw" : "";
+      const procs = c.procNames.join(",");
+      return `<span class="chip ${cls}" title="${esc(c.container)} | ${esc(procs)} | ${c.totalMemMB} MB">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
+    });
+    if (schedList.length === 1) {
+      const c = schedList[0];
+      const procs = c.procNames.join(",");
+      chips.push(`<span class="chip c-sched" title="${esc(c.container)} | ${esc(procs)} | ${c.totalMemMB} MB">${esc(c.container)} · ${c.dies} Die</span>`);
+    } else if (schedList.length > 1) {
+      const occupiedDies = h.dies.filter((d) => d.procs.some((p) => p.container.startsWith("npu_sched_"))).length;
+      const tip = schedList.map((c) => `${c.container} (${c.dies} Die, ${c.totalMemMB}MB)`).join("\n");
+      chips.push(`<span class="chip c-sched" title="${esc(tip)}">npu_sched_* × ${schedList.length} 个容器 · ${occupiedDies} Die</span>`);
+    }
+    containersHtml = chips.join("");
+  } else if (h.status === "idle") {
+    containersHtml = `<span class="chip c-free">当前无占卡进程</span>`;
+  }
+
+  const errHtml = h.error ? `<div class="err-box">${esc(h.error)}</div>` : "";
+  const rawHtml = expanded && h.raw ? `<pre class="raw">${esc(h.raw)}</pre>` : "";
+
+  return `<section class="card st-${esc(h.status)} ${expanded ? "expanded" : ""}" data-id="${esc(h.id)}">
+    <div class="card-head">
+      <div class="host-id">
+        <span class="host-num">#${esc(h.id)}</span>
+        <span class="host-ip">${esc(h.ip)}</span>
+        ${h.isCi ? `<span class="badge b-ci">CI 编译机</span>` : ""}
+      </div>
+      <span class="badge b-${esc(h.status)}">${STATUS_LABEL[h.status] || esc(h.status)}${h.totalDies ? ` · 空闲 Die ${h.freeDies}/${h.totalDies}` : ""}</span>
+    </div>
+    <div class="meta-line">
+      <span>账号: ${esc(h.user)} (${esc(h.account)})${h.smiSource ? ` · ${esc(h.smiSource)}` : ""}</span>
+      <span>${fmtTime(h.updatedAt)} (${h.latencyMs || 0}ms)</span>
+    </div>
+    ${errHtml}
+    ${diesHtml}
+    <div class="containers">${containersHtml}</div>
+    <div class="card-foot">
+      <button class="link-btn toggle-raw" data-id="${esc(h.id)}">${expanded ? "收起原始 npu-smi info" : "查看原始 npu-smi info"}</button>
+      <button class="link-btn refresh-one" data-id="${esc(h.id)}">刷新此机</button>
+    </div>
+    ${rawHtml}
+  </section>`;
+}
+
+function renderGrid() {
+  renderSummary();
+  let list = [...hostsMap.values()];
+  if (hideCi) list = list.filter((h) => !h.isCi);
+  if (currentFilter === "usable") {
+    list = list.filter((h) => h.status === "idle" || h.status === "sched_only");
+  } else if (currentFilter === "free_die") {
+    list = list.filter((h) => (h.freeDies || 0) > 0 || (h.schedOnlyDies || 0) > 0);
+  }
+  if (sortByAvail) {
+    list.sort((a, b) => {
+      const ra = STATUS_RANK[a.status] ?? 9;
+      const rb = STATUS_RANK[b.status] ?? 9;
+      if (ra !== rb) return ra - rb;
+      if (a.isCi !== b.isCi) return a.isCi ? 1 : -1;
+      return (b.freeDies + b.schedOnlyDies) - (a.freeDies + a.schedOnlyDies) || Number(a.id) - Number(b.id);
+    });
+  } else {
+    list.sort((a, b) => Number(a.id) - Number(b.id));
+  }
+  document.getElementById("grid").innerHTML = list.map(renderCard).join("");
+}
+
+document.getElementById("grid").addEventListener("click", (e) => {
+  const toggle = e.target.closest(".toggle-raw");
+  if (toggle) {
+    const id = toggle.dataset.id;
+    if (expandedIds.has(id)) expandedIds.delete(id);
+    else expandedIds.add(id);
+    renderGrid();
+    return;
+  }
+  const ref = e.target.closest(".refresh-one");
+  if (ref) {
+    fetch("/api/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: ref.dataset.id }),
+    });
+  }
+});
+
+document.querySelectorAll(".iv-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pollIntervalMs: Number(b.dataset.ms), paused: false }),
+    });
+  });
+});
+
+document.getElementById("pauseBtn").addEventListener("click", () => {
+  fetch("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paused: !paused }),
+  });
+});
+
+document.getElementById("refreshBtn").addEventListener("click", () => {
+  fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+});
+
+document.querySelectorAll(".flt-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    currentFilter = b.dataset.flt;
+    document.querySelectorAll(".flt-btn").forEach((x) => x.classList.toggle("active", x === b));
+    renderGrid();
+  });
+});
+
+document.getElementById("hideCiBtn").addEventListener("click", (e) => {
+  hideCi = !hideCi;
+  e.target.classList.toggle("active", hideCi);
+  renderGrid();
+});
+
+document.getElementById("sortBtn").addEventListener("click", (e) => {
+  sortByAvail = !sortByAvail;
+  e.target.classList.toggle("active", sortByAvail);
+  renderGrid();
+});
+
+function connectSSE() {
+  const es = new EventSource("/api/stream");
+  const dot = document.getElementById("connDot");
+  es.addEventListener("open", () => dot.classList.remove("offline"));
+  es.addEventListener("error", () => dot.classList.add("offline"));
+  es.addEventListener("snapshot", (e) => {
+    const data = JSON.parse(e.data);
+    pollIntervalMs = data.pollIntervalMs;
+    paused = data.paused;
+    memStats = data.mem;
+    hostsMap.clear();
+    for (const h of data.hosts) hostsMap.set(h.id, h);
+    updateControls();
+    renderGrid();
+  });
+  es.addEventListener("host", (e) => {
+    const h = JSON.parse(e.data);
+    hostsMap.set(h.id, h);
+    renderGrid();
+  });
+  es.addEventListener("meta", (e) => {
+    const m = JSON.parse(e.data);
+    pollIntervalMs = m.pollIntervalMs;
+    paused = m.paused;
+    memStats = m.mem;
+    updateControls();
+  });
+}
+
+connectSSE();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "ascend-npu-dashboard",
+  "version": "1.0.0",
+  "description": "Lightweight local web dashboard to monitor Ascend NPU usage and Docker container ownership across multiple servers over a jump host",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ssh2": "^1.15.0"
+  }
+}
