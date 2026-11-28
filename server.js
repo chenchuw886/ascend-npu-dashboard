@@ -176,6 +176,8 @@ if [ -n "$PIDS" ]; then
     printf '%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME"
   done
 fi
+printf '__HOST_STATS__\\n'
+awk '$1 == "cpu" || $1 == "MemTotal:" || $1 == "MemAvailable:"' /proc/stat /proc/meminfo 2>/dev/null || :
 `;
 }
 
@@ -183,10 +185,35 @@ function shQuote(s) {
   return `'${String(s).replace(/'/g, "'\\''")}'`;
 }
 
+function parseHostSample(raw) {
+  // Guest time is already included in user and nice.
+  const times = raw.match(/^cpu[ \t]+(.+)$/m)?.[1].trim().split(/\s+/).slice(0, 8).map(Number);
+  const cpu = times?.length >= 4 && times.every((time) => Number.isSafeInteger(time) && time >= 0)
+    ? { total: times.reduce((sum, time) => sum + time, 0), idle: times[3] + (times[4] ?? 0) }
+    : null;
+  const totalKiB = Number(raw.match(/^MemTotal:[ \t]+(\d+)[ \t]+kB/m)?.[1]);
+  const availableKiB = Number(raw.match(/^MemAvailable:[ \t]+(\d+)[ \t]+kB/m)?.[1]);
+  const memory = totalKiB > 0 && availableKiB >= 0 && availableKiB <= totalKiB
+    ? { totalKiB, usedKiB: totalKiB - availableKiB, pct: Math.round(100 * (1 - availableKiB / totalKiB)) }
+    : null;
+  return { cpu, memory };
+}
+
+function cpuUsagePct(previous, current) {
+  if (!previous || !current) return null;
+  const total = current.total - previous.total;
+  const idle = current.idle - previous.idle;
+  if (total <= 0 || idle < 0 || idle > total) return null;
+  return Math.round(100 * (total - idle) / total);
+}
+
 // ---- Parse npu-smi info + PID->container map ----
 function parseProbeOutput(rawStdout, preferredContainer) {
   let text = rawStdout;
   let usedContainer = "";
+  const statsMatch = text.match(/^__HOST_STATS__\r?\n([\s\S]*)$/m);
+  const hostSample = parseHostSample(statsMatch?.[1] ?? "");
+  if (statsMatch) text = text.slice(0, statsMatch.index);
 
   const ctrMatch = text.match(/^__CTR__=(.*)\r?\n/);
   if (ctrMatch) {
@@ -216,6 +243,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
     return {
       ok: false,
       usedContainer,
+      hostSample,
       error: smiRaw.split(/\r?\n/).slice(0, 3).join(" | ") || "Empty npu-smi output",
       raw: smiRaw,
     };
@@ -407,6 +435,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
   return {
     ok: true,
     usedContainer,
+    hostSample,
     status,
     totalDies,
     freeDies,
@@ -518,6 +547,7 @@ class HostWorker {
     this.timer = null;
     this.running = false;
     this.backoffMs = 2000;
+    this.cpuSample = null;
     this.state = {
       id: cfg.id,
       ip: cfg.ip,
@@ -531,6 +561,7 @@ class HostWorker {
       schedOnlyDies: 0,
       dies: [],
       containers: [],
+      resources: null,
       raw: "",
       error: "",
       latencyMs: 0,
@@ -572,11 +603,14 @@ class HostWorker {
     if (this.running) return;
     this.running = true;
     const t0 = Date.now();
+    let hostSample = null;
     try {
       const conn = await this.ensureConnected();
       const script = buildProbeScript(this.cfg.smiContainer, this.cfg.preferredContainer);
       const { stdout } = await execSsh(conn, script, EXEC_TIMEOUT_MS);
       let parsed = parseProbeOutput(stdout, this.cfg.preferredContainer);
+
+      hostSample = parsed.hostSample;
 
       // If cached container stopped working, retry once with auto-detect
       if (!parsed.ok && this.cfg.smiContainer !== null) {
@@ -635,6 +669,12 @@ class HostWorker {
       });
       this.backoffMs = Math.min(this.backoffMs * 1.5, 15000);
     } finally {
+      const cpuSample = hostSample?.cpu ?? null;
+      this.state.resources = {
+        cpuPct: cpuUsagePct(this.cpuSample, cpuSample),
+        memory: hostSample?.memory ?? null,
+      };
+      this.cpuSample = cpuSample;
       this.running = false;
       broadcast("host", this.state);
       this.scheduleNext();

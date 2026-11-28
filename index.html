@@ -272,10 +272,45 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     padding-top: 4px;
     border-top: 1px solid rgba(255,255,255,0.05);
     font-size: 11px;
   }
+  .card-foot .toggle-raw {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-foot .refresh-one { flex: none; }
+  .host-resources {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 8px;
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .resource-gauge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    line-height: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .resource-gauge b { color: var(--text); font-weight: 600; }
+  .resource-ring {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    border-radius: 50%;
+    background: radial-gradient(farthest-side, var(--card) 62%, transparent 68%),
+      conic-gradient(var(--resource-color, #7dd3fc) var(--fill), var(--border) 0);
+  }
+  .resource-gauge:last-child { --resource-color: #c4b5fd; }
   .link-btn {
     background: none;
     border: none;
@@ -426,6 +461,24 @@ function renderSummary() {
   `;
 }
 
+function renderHostResources(resources) {
+  const { cpuPct, memory } = resources ?? {};
+  const memoryDetail = memory
+    ? ` ${(memory.usedKiB / 1048576).toFixed(1)} / ${(memory.totalKiB / 1048576).toFixed(1)} GiB`
+    : "";
+  const metrics = [
+    ["CPU", cpuPct, "CPU 两次采样间的平均使用率"],
+    ["内存", memory?.pct, `主机内存${memoryDetail}`],
+  ];
+  return `<div class="host-resources">${metrics.map(([label, pct, detail]) => {
+    const fill = Number.isFinite(pct) ? `${pct}%` : null;
+    const value = fill ?? "—";
+    return `<span class="resource-gauge" role="img" aria-label="${esc(detail)} ${value}" title="${esc(detail)} ${value}">
+      <i class="resource-ring" style="--fill:${fill ?? "0%"}"></i>${label} <b>${value}</b>
+    </span>`;
+  }).join("")}</div>`;
+}
+
 function renderCard(h) {
   const expanded = expandedIds.has(h.id);
   const diesHtml = h.dies && h.dies.length
@@ -494,6 +547,7 @@ function renderCard(h) {
     <div class="containers">${containersHtml}</div>
     <div class="card-foot">
       <button class="link-btn toggle-raw" data-id="${esc(h.id)}">${expanded ? "收起原始 npu-smi info" : "查看原始 npu-smi info"}</button>
+      ${renderHostResources(h.resources)}
       <button class="link-btn refresh-one" data-id="${esc(h.id)}">刷新此机</button>
     </div>
     ${rawHtml}
