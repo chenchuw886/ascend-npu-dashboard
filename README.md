@@ -27,9 +27,9 @@
 | `~/.ssh/config` | 配好跳板机的 `Host` 别名、`HostName`、`User` 和组织要求的认证或代理。看板通过这个别名建立 SSH 转发。 |
 | `servers.json` | 复制仓库中的 [示例模板](servers.example.json)。`jump` 填上面的 `Host` 别名。`servers` 填目标机的 `host`、`user` 和 `port`，其中 `host` 是跳板机能访问的地址。 |
 | 目标机认证 | 可在主机条目中配置 `password`，也可在启动环境或看板目录的 `.env.local` 中设置 `REMOTE_SSH_PASSWORD`。没有密码配置时，看板尝试读取本机 `~/.ssh/` 下的 `id_ed25519`、`id_rsa` 或 `id_ecdsa`。 |
-| SSH MCP 工程（可选） | 若团队使用 `mcp-remote-ssh`，请按团队说明在 Agent 客户端注册，并用 `list_servers` 核对工程 `servers.json` 中的主机。清单符合本仓的 `jump`、`servers` 格式时，可通过 `SERVERS_JSON` 指向该文件。 |
+| SSH MCP（可选） | 按 [SSH MCP 部署说明](https://github.com/chenchuw886/ssh-mcp#readme) 在 Agent 客户端注册，用 `list_hosts` 核对 SSH 别名，用 `check_connection` 验证目标连接。 |
 
-MCP 用于协助 Agent 发现和核对主机。看板启动后通过本机 OpenSSH 和 `ssh2` 自行采集。若 MCP 使用独立的 `.env.local` 提供目标机密码，请在看板的启动环境或看板目录下的 `.env.local` 配好目标机认证。看板目录的 `servers.json` 和 `.env.local` 已加入 `.gitignore`，用于保存本机配置。
+SSH MCP 的 `hosts.json` 保存 SSH 别名，供 Agent 核对主机。部署看板时，Agent 根据核对后的目标填写看板的 `servers.json`。已有符合 `jump`、`servers` 格式的清单时，可用 `SERVERS_JSON` 指定它。看板通过本机 OpenSSH 和 `ssh2` 自行采集，`servers.json` 和 `.env.local` 已加入 `.gitignore`。
 
 <details>
 <summary>手动部署与验证</summary>
