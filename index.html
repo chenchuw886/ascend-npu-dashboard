@@ -310,7 +310,19 @@
     background: radial-gradient(farthest-side, var(--card) 62%, transparent 68%),
       conic-gradient(var(--resource-color, #7dd3fc) var(--fill), var(--border) 0);
   }
-  .resource-gauge:last-child { --resource-color: #c4b5fd; }
+  .resource-gauge:nth-child(2) { --resource-color: #c4b5fd; }
+  .raw-label-short { display: none; }
+  @container (max-width: 370px) {
+    .raw-label-full { display: none; }
+    .raw-label-short { display: inline; }
+  }
+  @container (max-width: 335px) {
+    .card-foot { gap: 3px; }
+    .card-foot .link-btn { font-size: 10px; }
+    .host-resources { gap: 4px; font-size: 9px; }
+    .resource-gauge { gap: 2px; }
+    .resource-ring { width: 10px; height: 10px; }
+  }
   .link-btn {
     background: none;
     border: none;
@@ -461,8 +473,15 @@ function renderSummary() {
   `;
 }
 
+function formatDiskFree(kib) {
+  if (!Number.isSafeInteger(kib) || kib < 0) return "—";
+  const units = [["TiB", 1024 ** 3], ["GiB", 1024 ** 2], ["MiB", 1024], ["KiB", 1]];
+  const [unit, factor] = units.find(([, size]) => kib >= size) ?? units[3];
+  return `${(kib / factor).toFixed(1).replace(/\.0$/, "")} ${unit}`;
+}
+
 function renderHostResources(resources) {
-  const { cpuPct, memory } = resources ?? {};
+  const { cpuPct, memory, diskFreeKiB } = resources ?? {};
   const memoryDetail = memory
     ? ` ${(memory.usedKiB / 1048576).toFixed(1)} / ${(memory.totalKiB / 1048576).toFixed(1)} GiB`
     : "";
@@ -470,13 +489,14 @@ function renderHostResources(resources) {
     ["CPU", cpuPct, "CPU 两次采样间的平均使用率"],
     ["内存", memory?.pct, `主机内存${memoryDetail}`],
   ];
+  const diskFree = formatDiskFree(diskFreeKiB);
   return `<div class="host-resources">${metrics.map(([label, pct, detail]) => {
     const fill = Number.isFinite(pct) ? `${pct}%` : null;
     const value = fill ?? "—";
     return `<span class="resource-gauge" role="img" aria-label="${esc(detail)} ${value}" title="${esc(detail)} ${value}">
       <i class="resource-ring" style="--fill:${fill ?? "0%"}"></i>${label} <b>${value}</b>
     </span>`;
-  }).join("")}</div>`;
+  }).join("")}<span class="resource-gauge" title="根文件系统 / 剩余 ${diskFree}">磁盘 <b>${diskFree}</b></span></div>`;
 }
 
 function renderCard(h) {
@@ -528,6 +548,7 @@ function renderCard(h) {
 
   const errHtml = h.error ? `<div class="err-box">${esc(h.error)}</div>` : "";
   const rawHtml = expanded && h.raw ? `<pre class="raw">${esc(h.raw)}</pre>` : "";
+  const rawLabel = expanded ? "收起原始 npu-smi info" : "查看原始 npu-smi info";
 
   return `<section class="card st-${esc(h.status)} ${expanded ? "expanded" : ""}" data-id="${esc(h.id)}">
     <div class="card-head">
@@ -546,7 +567,9 @@ function renderCard(h) {
     ${diesHtml}
     <div class="containers">${containersHtml}</div>
     <div class="card-foot">
-      <button class="link-btn toggle-raw" data-id="${esc(h.id)}">${expanded ? "收起原始 npu-smi info" : "查看原始 npu-smi info"}</button>
+      <button class="link-btn toggle-raw" data-id="${esc(h.id)}" aria-label="${rawLabel}" title="${rawLabel}">
+        <span class="raw-label-full">${rawLabel}</span><span class="raw-label-short">${expanded ? "收起" : "原始"}</span>
+      </button>
       ${renderHostResources(h.resources)}
       <button class="link-btn refresh-one" data-id="${esc(h.id)}">刷新此机</button>
     </div>

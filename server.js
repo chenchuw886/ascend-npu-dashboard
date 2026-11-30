@@ -178,6 +178,7 @@ if [ -n "$PIDS" ]; then
 fi
 printf '__HOST_STATS__\\n'
 awk '$1 == "cpu" || $1 == "MemTotal:" || $1 == "MemAvailable:"' /proc/stat /proc/meminfo 2>/dev/null || :
+LC_ALL=C df -lPk / 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print "RootDiskAvailable:", $4 }'
 `;
 }
 
@@ -196,7 +197,8 @@ function parseHostSample(raw) {
   const memory = totalKiB > 0 && availableKiB >= 0 && availableKiB <= totalKiB
     ? { totalKiB, usedKiB: totalKiB - availableKiB, pct: Math.round(100 * (1 - availableKiB / totalKiB)) }
     : null;
-  return { cpu, memory };
+  const diskFreeKiB = Number(raw.match(/^RootDiskAvailable:[ \t]+(\d+)[ \t]*\r?$/m)?.[1]);
+  return { cpu, memory, diskFreeKiB: Number.isSafeInteger(diskFreeKiB) ? diskFreeKiB : null };
 }
 
 function cpuUsagePct(previous, current) {
@@ -673,6 +675,7 @@ class HostWorker {
       this.state.resources = {
         cpuPct: cpuUsagePct(this.cpuSample, cpuSample),
         memory: hostSample?.memory ?? null,
+        diskFreeKiB: hostSample?.diskFreeKiB ?? null,
       };
       this.cpuSample = cpuSample;
       this.running = false;
