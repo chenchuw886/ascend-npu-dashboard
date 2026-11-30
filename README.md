@@ -16,9 +16,13 @@
 
 ## 界面预览
 
-![15 台模拟昇腾服务器按可用度排序，空闲机器排在前面](docs/dashboard.png)
+[<kbd>🔍 放大查看原图</kbd>][dashboard-full]
+
+[![15 台模拟昇腾服务器按可用度排序，空闲机器排在前面](docs/dashboard.png)][dashboard-full]
 
 截图使用 15 台模拟服务器，已开启「按可用度排序」，全空闲服务器排在最前面。
+
+[dashboard-full]: https://raw.githubusercontent.com/chenchuw886/ascend-npu-dashboard/main/docs/dashboard.png
 
 ## 部署前准备
 
