@@ -235,11 +235,26 @@
   }
   .die .d-hbm { opacity: 0.85; }
 
+  .card-occupancy {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
   .containers {
     display: flex;
+    flex: 1;
+    min-width: 0;
     flex-wrap: wrap;
     gap: 5px;
     min-height: 20px;
+  }
+  .card-updated {
+    flex: none;
+    padding: 3px 0;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
   }
   .chip {
     font-size: 11px;
@@ -595,7 +610,8 @@ function renderCard(h) {
   const errHtml = h.error ? `<div class="err-box">${esc(h.error)}</div>` : "";
   const rawHtml = expanded && h.raw ? `<pre class="raw">${esc(h.raw)}</pre>` : "";
   const rawLabel = expanded ? "收起原始 npu-smi info" : "查看原始 npu-smi info";
-  const refreshTip = h.updatedAt ? `上次采集 ${fmtTime(h.updatedAt)}（${h.latencyMs || 0} ms）` : "尚未采集";
+  const updatedTime = fmtTime(h.updatedAt);
+  const refreshTip = h.updatedAt ? `上次采集 ${updatedTime}（${h.latencyMs || 0} ms）` : "尚未采集";
 
   return `<section class="card st-${esc(h.status)} ${expanded ? "expanded" : ""}" data-id="${esc(h.id)}">
     <div class="card-head">
@@ -608,7 +624,10 @@ function renderCard(h) {
     </div>
     ${errHtml}
     ${diesHtml}
-    <div class="containers">${containersHtml}</div>
+    <div class="card-occupancy">
+      <div class="containers">${containersHtml}</div>
+      <time class="card-updated"${h.updatedAt ? ` datetime="${updatedTime}"` : ""} data-tooltip="${esc(refreshTip)}" aria-label="${esc(refreshTip)}">${updatedTime}</time>
+    </div>
     <div class="card-foot">
       <button class="link-btn toggle-raw" data-id="${esc(h.id)}" aria-label="${rawLabel}" data-tooltip="${rawLabel}">
         <span class="raw-label-full">${rawLabel}</span><span class="raw-label-short">${expanded ? "收起" : "原始"}</span>
