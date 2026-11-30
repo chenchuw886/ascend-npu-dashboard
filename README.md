@@ -4,10 +4,14 @@
 
 ## 一句话交给 Agent 部署
 
+> [!IMPORTANT]
+> **先配置 SSH MCP。** 如果 Agent 客户端还没配置，先按 [SSH MCP 部署说明](https://github.com/chenchuw886/ssh-mcp#readme) 安装和注册，验证目标 SSH 别名连通后再部署看板。已有配置可以直接复用。
+
 ```text
 请在本机部署 https://github.com/chenchuw886/ascend-npu-dashboard，
-复用我已有的 SSH 跳板配置和 MCP 主机清单（如有），把同一跳板下我有权访问且能读取昇腾 NPU 状态的服务器加入看板，
-安装依赖并启动后告诉我页面地址，认证信息留在本机。
+先检查 SSH MCP 是否已配置。如果没有，先按 https://github.com/chenchuw886/ssh-mcp 的说明安装并注册。
+用 list_hosts 核对我指定的 SSH 别名，再用 check_connection 验证连接。验证通过后，
+把同一跳板下我有权访问且能读取昇腾 NPU 状态的服务器加入看板，启动后告诉我页面地址，认证信息留在本机。
 ```
 
 ## 界面预览
@@ -27,7 +31,7 @@
 | `~/.ssh/config` | 配好跳板机的 `Host` 别名、`HostName`、`User` 和组织要求的认证或代理。看板通过这个别名建立 SSH 转发。 |
 | `servers.json` | 复制仓库中的 [示例模板](servers.example.json)。`jump` 填上面的 `Host` 别名。`servers` 填目标机的 `host`、`user` 和 `port`，其中 `host` 是跳板机能访问的地址。 |
 | 目标机认证 | 可在主机条目中配置 `password`，也可在启动环境或看板目录的 `.env.local` 中设置 `REMOTE_SSH_PASSWORD`。没有密码配置时，看板尝试读取本机 `~/.ssh/` 下的 `id_ed25519`、`id_rsa` 或 `id_ecdsa`。 |
-| SSH MCP（可选） | 按 [SSH MCP 部署说明](https://github.com/chenchuw886/ssh-mcp#readme) 在 Agent 客户端注册，用 `list_hosts` 核对 SSH 别名，用 `check_connection` 验证目标连接。 |
+| SSH MCP（Agent 部署前置） | 在 Agent 客户端注册后，用 `list_hosts` 核对 SSH 别名，用 `check_connection` 验证目标连接。 [SSH MCP 部署说明](https://github.com/chenchuw886/ssh-mcp#readme) |
 
 SSH MCP 的 `hosts.json` 保存 SSH 别名，供 Agent 核对主机。部署看板时，Agent 根据核对后的目标填写看板的 `servers.json`。已有符合 `jump`、`servers` 格式的清单时，可用 `SERVERS_JSON` 指定它。看板通过本机 OpenSSH 和 `ssh2` 自行采集，`servers.json` 和 `.env.local` 已加入 `.gitignore`。
 
