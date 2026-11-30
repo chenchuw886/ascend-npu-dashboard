@@ -345,7 +345,6 @@
   .card.expanded {
     grid-column: 1 / -1;
   }
-  .chip.c-owner { color: var(--text); }
   .instant-tooltip {
     position: fixed;
     z-index: 50;
@@ -426,7 +425,6 @@ const STATUS_LABEL = {
   error: "异常",
 };
 const STATUS_RANK = { idle: 0, sched_only: 1, partial: 2, busy: 3, connecting: 4, error: 5 };
-const OWNER_SOURCE_LABEL = { label: "容器标签", login: "登录会话", process: "进程账号", container: "容器名" };
 
 function esc(s) {
   return String(s ?? "")
@@ -544,6 +542,10 @@ function renderHostResources(resources) {
   }).join("")}<span class="resource-gauge" data-tooltip="${esc(diskTip)}">磁盘 <b>${diskFree}</b></span></div>`;
 }
 
+function formatContainerMemory(memMB) {
+  return `${(memMB / 1024).toFixed(1)} GB`;
+}
+
 function renderCard(h) {
   const expanded = expandedIds.has(h.id);
   const diesHtml = h.dies && h.dies.length
@@ -554,11 +556,7 @@ function renderCard(h) {
             ? `<div class="die-key${rowOffset === 4 ? " die-key-narrow" : ""}" aria-hidden="true"><span>Die ID</span><span>HBM</span><span>AI Core</span></div>`
             : "";
           const procTip = d.procs.length
-            ? d.procs.map((p) => {
-                const source = OWNER_SOURCE_LABEL[p.ownerSource];
-                const owner = p.owner && p.owner !== "root" ? p.owner : "—";
-                return `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB) · 使用人 ${owner}${source ? `（${source}）` : ""}`;
-              }).join("\n")
+            ? d.procs.map((p) => `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB)`).join("\n")
             : "空闲";
           const aiCorePct = Number.isFinite(d.aiCore) ? `${d.aiCore}%` : "—";
           const metrics = `Die ID ${d.phyId}，HBM ${d.memPct}%，AI Core ${aiCorePct}`;
@@ -576,9 +574,7 @@ function renderCard(h) {
   if (h.containers && h.containers.length) {
     const nonSched = h.containers.filter((c) => !c.isSched);
     const schedList = h.containers.filter((c) => c.isSched);
-    const owners = [...new Set(h.containers.flatMap((c) => c.owners ?? []))].filter((owner) => owner !== "root").sort().join("、") || "—";
-    const ownerChip = `<span class="chip c-owner" data-tooltip="占卡账号或容器名 ${esc(owners)}">使用人 ${esc(owners)}</span>`;
-    const containerTip = (c) => `${c.container} | ${c.procNames.join(",")} | ${c.totalMemMB} MB\n使用人 ${c.owners?.join("、") || "—"}`;
+    const containerTip = (c) => `${c.container} | ${c.procNames.join(",")} | ${formatContainerMemory(c.totalMemMB)}`;
     const chips = nonSched.map((c) => {
       const procs = c.procNames.join(",");
       return `<span class="chip" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
@@ -588,14 +584,12 @@ function renderCard(h) {
       chips.push(`<span class="chip c-sched" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die</span>`);
     } else if (schedList.length > 1) {
       const occupiedDies = h.dies.filter((d) => d.procs.some((p) => p.container.startsWith("npu_sched_"))).length;
-      const tip = schedList.map((c) => `${c.container} (${c.dies} Die, ${c.totalMemMB}MB) · 使用人 ${c.owners?.join("、") || "—"}`).join("\n");
+      const tip = schedList.map((c) => `${c.container} (${c.dies} Die, ${formatContainerMemory(c.totalMemMB)})`).join("\n");
       chips.push(`<span class="chip c-sched" data-tooltip="${esc(tip)}">npu_sched_* × ${schedList.length} 个容器 · ${occupiedDies} Die</span>`);
     }
-    containersHtml = ownerChip + chips.join("");
+    containersHtml = chips.join("");
   } else if (h.status === "idle") {
     containersHtml = `<span class="chip c-free">当前无占卡进程</span>`;
-  } else if (h.busyDies > 0) {
-    containersHtml = `<span class="chip c-owner" data-tooltip="当前没有可关联的占卡进程账号">使用人 —</span>`;
   }
 
   const errHtml = h.error ? `<div class="err-box">${esc(h.error)}</div>` : "";

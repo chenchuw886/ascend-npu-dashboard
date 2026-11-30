@@ -168,11 +168,6 @@ printf '__PIDMAP__\\n'
 PIDS=$(printf '%s\\n' "$OUT" | awk -F'|' '/Process id/{in_p=1; next} in_p && NF>=5 {gsub(/^[ \\t]+|[ \\t]+$/, "", $3); if ($3 ~ /^[0-9]+$/) print $3}' | sort -u)
 if [ -n "$PIDS" ]; then
   DMAP=$(docker ps --no-trunc --format '{{.ID}} {{.Names}}' 2>/dev/null)
-  PID_LIST=$(printf '%s\\n' "$PIDS" | paste -sd, -)
-  declare -A OWNERS=() LABEL_OWNERS=()
-  while read -r PROC_PID PROC_USER; do
-    [ -n "$PROC_PID" ] && OWNERS["$PROC_PID"]="$PROC_USER"
-  done < <(ps -o pid= -o euser:64= -p "$PID_LIST" 2>/dev/null)
   for p in $PIDS; do
     COMM=$(tr -d '\\n\\r' < "/proc/$p/comm" 2>/dev/null)
     CID=$(grep -oE '[0-9a-f]{64}' "/proc/$p/cgroup" 2>/dev/null | head -n 1)
@@ -180,34 +175,7 @@ if [ -n "$PIDS" ]; then
     if [ -n "$CID" ]; then
       CNAME=$(printf '%s\\n' "$DMAP" | awk -v id="$CID" '$1==id {print $2; exit}')
     fi
-    OWNER=""
-    OWNER_SOURCE=""
-    if [ -n "$CNAME" ]; then
-      if [ -z "\${LABEL_OWNERS[$CID]+set}" ]; then
-        LABEL_OWNERS["$CID"]=$(docker inspect --format '{{with index .Config.Labels "owner"}}{{.}}{{end}}' "$CID" 2>/dev/null | tr -d '\\n\\r\\t')
-      fi
-      OWNER="\${LABEL_OWNERS[$CID]}"
-      if [ "$OWNER" = root ] || [ "$OWNER" = 0 ]; then
-        OWNER=""
-      fi
-      [ -z "$OWNER" ] || OWNER_SOURCE="label"
-    fi
-    if [ -z "$OWNER" ]; then
-      LOGIN_UID=""
-      read -r LOGIN_UID 2>/dev/null < "/proc/$p/loginuid" || :
-      if [[ "$LOGIN_UID" =~ ^[0-9]+$ && "$LOGIN_UID" != 0 && "$LOGIN_UID" != 4294967295 ]]; then
-        OWNER=$(getent passwd "$LOGIN_UID" 2>/dev/null | cut -d: -f1)
-        [ -z "$OWNER" ] || OWNER_SOURCE="login"
-      fi
-    fi
-    if [ -z "$OWNER" ]; then
-      PROC_OWNER="\${OWNERS[$p]:-}"
-      if [ -n "$PROC_OWNER" ] && [ "$PROC_OWNER" != root ] && [ "$PROC_OWNER" != 0 ]; then
-        OWNER="$PROC_OWNER"
-        OWNER_SOURCE="process"
-      fi
-    fi
-    printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME" "$OWNER" "$OWNER_SOURCE"
+    printf '%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME"
   done
 fi
 printf '__HOST_STATS__\\n'
@@ -271,13 +239,11 @@ function parseProbeOutput(rawStdout) {
   if (pidMapRaw) {
     for (const line of pidMapRaw.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const [pid, comm = "", container = "", owner = "", ownerSource = ""] = line.split("\t");
+      const [pid, comm = "", container = ""] = line.split("\t");
       if (pid) {
         pidInfo.set(pid.trim(), {
           comm: comm.trim(),
           container: container.trim(),
-          owner: owner.trim(),
-          ownerSource: ownerSource.trim(),
         });
       }
     }
@@ -385,7 +351,6 @@ function parseProbeOutput(rawStdout) {
       const smiProcName = cols[2];
       const procMem = Number(cols[3]) || 0;
       const extra = pidInfo.get(pid) ?? {};
-      const owner = extra.owner && extra.owner !== "root" && extra.owner !== "0" ? extra.owner : "";
       const proc = {
         npuId,
         chipId,
@@ -394,8 +359,6 @@ function parseProbeOutput(rawStdout) {
         name: smiProcName || extra.comm || "(unknown)",
         memMB: procMem,
         container: extra.container || "(host)",
-        owner: owner || extra.container || "",
-        ownerSource: owner ? extra.ownerSource || "process" : extra.container ? "container" : "",
       };
       procs.push(proc);
     }
@@ -437,7 +400,6 @@ function parseProbeOutput(rawStdout) {
           container: p.container,
           dies: 0,
           procNames: new Set(),
-          owners: new Set(),
           totalMemMB: 0,
           isSched: p.container.startsWith("npu_sched_"),
         });
@@ -448,7 +410,6 @@ function parseProbeOutput(rawStdout) {
         seenContainersOnDie.add(p.container);
       }
       entry.procNames.add(p.name);
-      if (p.owner) entry.owners.add(p.owner);
       entry.totalMemMB += p.memMB;
     }
   }
@@ -471,7 +432,6 @@ function parseProbeOutput(rawStdout) {
       container: c.container,
       dies: c.dies,
       procNames: [...c.procNames],
-      owners: [...c.owners].sort(),
       totalMemMB: c.totalMemMB,
       isSched: c.isSched,
     }))
