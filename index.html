@@ -481,7 +481,7 @@ function formatDiskFree(kib) {
 }
 
 function renderHostResources(resources) {
-  const { cpuPct, memory, diskFreeKiB } = resources ?? {};
+  const { cpuPct, memory, diskPath, diskFreeKiB, diskTotalKiB } = resources ?? {};
   const memoryDetail = memory
     ? ` ${(memory.usedKiB / 1048576).toFixed(1)} / ${(memory.totalKiB / 1048576).toFixed(1)} GiB`
     : "";
@@ -489,14 +489,17 @@ function renderHostResources(resources) {
     ["CPU", cpuPct, "CPU 两次采样间的平均使用率"],
     ["内存", memory?.pct, `主机内存${memoryDetail}`],
   ];
-  const diskFree = formatDiskFree(diskFreeKiB);
+  const diskFree = formatDiskFree(diskPath ? diskFreeKiB : null);
+  const diskTip = diskPath
+    ? `${diskPath} 所在文件系统 · 剩余 ${diskFree} / 总量 ${formatDiskFree(diskTotalKiB)}`
+    : "磁盘余量";
   return `<div class="host-resources">${metrics.map(([label, pct, detail]) => {
     const fill = Number.isFinite(pct) ? `${pct}%` : null;
     const value = fill ?? "—";
     return `<span class="resource-gauge" role="img" aria-label="${esc(detail)} ${value}" title="${esc(detail)} ${value}">
       <i class="resource-ring" style="--fill:${fill ?? "0%"}"></i>${label} <b>${value}</b>
     </span>`;
-  }).join("")}<span class="resource-gauge" title="根文件系统 / 剩余 ${diskFree}">磁盘 <b>${diskFree}</b></span></div>`;
+  }).join("")}<span class="resource-gauge" title="${esc(diskTip)}">磁盘 <b>${diskFree}</b></span></div>`;
 }
 
 function renderCard(h) {

@@ -78,6 +78,7 @@ function loadHostRoster() {
   }
   const ciHosts = new Set((raw.ciHosts || []).map(String));
   const preferredUser = process.env.PREFERRED_USER || raw.preferredUser || "";
+  const diskPath = raw.diskPath ?? "/";
   const preferredContainer = raw.preferredContainer || "";
   const byIp = new Map();
 
@@ -105,6 +106,7 @@ function loadHostRoster() {
       id: lastOctet,
       ip,
       jump,
+      diskPath,
       isCi: ciHosts.has(lastOctet),
       preferredContainer,
       accounts,
@@ -137,7 +139,7 @@ async function withConnectSlot(fn) {
 }
 
 // ---- Remote probe shell command ----
-function buildProbeScript(cachedContainer, preferredContainer) {
+function buildProbeScript(cachedContainer, preferredContainer, diskPath) {
   const smiSnippet =
     cachedContainer === ""
       ? `OUT=$(npu-smi info 2>&1); USED_CTR=""`
@@ -178,7 +180,7 @@ if [ -n "$PIDS" ]; then
 fi
 printf '__HOST_STATS__\\n'
 awk '$1 == "cpu" || $1 == "MemTotal:" || $1 == "MemAvailable:"' /proc/stat /proc/meminfo 2>/dev/null || :
-LC_ALL=C df -lPk / 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print "RootDiskAvailable:", $4 }'
+LC_ALL=C df -Pk -- ${shQuote(diskPath)} 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ && $4 ~ /^-?[0-9]+$/ { print "DiskSpace:", $2, $4 }'
 `;
 }
 
@@ -197,8 +199,14 @@ function parseHostSample(raw) {
   const memory = totalKiB > 0 && availableKiB >= 0 && availableKiB <= totalKiB
     ? { totalKiB, usedKiB: totalKiB - availableKiB, pct: Math.round(100 * (1 - availableKiB / totalKiB)) }
     : null;
-  const diskFreeKiB = Number(raw.match(/^RootDiskAvailable:[ \t]+(\d+)[ \t]*\r?$/m)?.[1]);
-  return { cpu, memory, diskFreeKiB: Number.isSafeInteger(diskFreeKiB) ? diskFreeKiB : null };
+  const diskLine = raw.match(/^DiskSpace:[ \t]+(\d+)[ \t]+(-?\d+)[ \t]*\r?$/m);
+  const diskTotalKiB = Number(diskLine?.[1]);
+  const diskFreeKiB = Number(diskLine?.[2]);
+  const disk = Number.isSafeInteger(diskTotalKiB) && diskTotalKiB > 0 &&
+    Number.isSafeInteger(diskFreeKiB) && diskFreeKiB <= diskTotalKiB
+    ? { totalKiB: diskTotalKiB, freeKiB: Math.max(0, diskFreeKiB) }
+    : null;
+  return { cpu, memory, disk };
 }
 
 function cpuUsagePct(previous, current) {
@@ -608,7 +616,7 @@ class HostWorker {
     let hostSample = null;
     try {
       const conn = await this.ensureConnected();
-      const script = buildProbeScript(this.cfg.smiContainer, this.cfg.preferredContainer);
+      const script = buildProbeScript(this.cfg.smiContainer, this.cfg.preferredContainer, this.cfg.diskPath);
       const { stdout } = await execSsh(conn, script, EXEC_TIMEOUT_MS);
       let parsed = parseProbeOutput(stdout, this.cfg.preferredContainer);
 
@@ -617,7 +625,7 @@ class HostWorker {
       // If cached container stopped working, retry once with auto-detect
       if (!parsed.ok && this.cfg.smiContainer !== null) {
         this.cfg.smiContainer = null;
-        const retry = await execSsh(conn, buildProbeScript(null, this.cfg.preferredContainer), EXEC_TIMEOUT_MS);
+        const retry = await execSsh(conn, buildProbeScript(null, this.cfg.preferredContainer, this.cfg.diskPath), EXEC_TIMEOUT_MS);
         parsed = parseProbeOutput(retry.stdout, this.cfg.preferredContainer);
       }
 
@@ -675,7 +683,9 @@ class HostWorker {
       this.state.resources = {
         cpuPct: cpuUsagePct(this.cpuSample, cpuSample),
         memory: hostSample?.memory ?? null,
-        diskFreeKiB: hostSample?.diskFreeKiB ?? null,
+        diskPath: this.cfg.diskPath,
+        diskFreeKiB: hostSample?.disk?.freeKiB ?? null,
+        diskTotalKiB: hostSample?.disk?.totalKiB ?? null,
       };
       this.cpuSample = cpuSample;
       this.running = false;
