@@ -16,8 +16,6 @@
     --free-bg: rgba(34, 197, 94, 0.14);
     --sched: #f59e0b;
     --sched-bg: rgba(245, 158, 11, 0.15);
-    --ccw: #38bdf8;
-    --ccw-bg: rgba(56, 189, 248, 0.15);
     --busy: #ef4444;
     --busy-bg: rgba(239, 68, 68, 0.15);
     --partial: #60a5fa;
@@ -189,14 +187,6 @@
   .b-error { background: var(--err-bg); color: #d8b4fe; }
   .b-ci { background: rgba(148,163,184,0.15); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.3); }
 
-  .meta-line {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 11px;
-    color: var(--muted);
-    gap: 8px;
-  }
   .dies-grid {
     --die-line-height: 12px;
     --die-padding: 2px;
@@ -229,7 +219,6 @@
   }
   .die.d-free { background: var(--free-bg); border-color: rgba(34,197,94,0.3); color: #86efac; }
   .die.d-sched { background: var(--sched-bg); border-color: rgba(245,158,11,0.4); color: #fcd34d; }
-  .die.d-ccw { background: var(--ccw-bg); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
   .die.d-busy { background: var(--busy-bg); border-color: rgba(239,68,68,0.35); color: #fca5a5; }
   .die .d-id {
     display: block;
@@ -265,7 +254,6 @@
     white-space: nowrap;
   }
   .chip.c-sched { background: var(--sched-bg); border-color: rgba(245,158,11,0.4); color: #fcd34d; }
-  .chip.c-ccw { background: var(--ccw-bg); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
   .chip.c-free { background: transparent; border: none; color: var(--muted); padding-left: 0; }
 
   .card-foot {
@@ -410,7 +398,6 @@
 <div class="legend">
   <span><i class="sw" style="background:var(--free)"></i>空闲 Die</span>
   <span><i class="sw" style="background:var(--sched)"></i>仅 npu_sched_ 占用</span>
-  <span><i class="sw" style="background:var(--ccw)"></i>指定容器占用</span>
   <span><i class="sw" style="background:var(--busy)"></i>其他任务占用</span>
   <span style="margin-left:auto" id="memInfo">本机内存: --</span>
 </div>
@@ -439,6 +426,7 @@ const STATUS_LABEL = {
   error: "异常",
 };
 const STATUS_RANK = { idle: 0, sched_only: 1, partial: 2, busy: 3, connecting: 4, error: 5 };
+const OWNER_SOURCE_LABEL = { label: "容器标签", login: "登录会话", process: "进程账号", container: "容器名" };
 
 function esc(s) {
   return String(s ?? "")
@@ -566,12 +554,16 @@ function renderCard(h) {
             ? `<div class="die-key${rowOffset === 4 ? " die-key-narrow" : ""}" aria-hidden="true"><span>Die ID</span><span>HBM</span><span>AI Core</span></div>`
             : "";
           const procTip = d.procs.length
-            ? d.procs.map((p) => `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB) · 使用人 ${p.owner || "—"}`).join("\n")
+            ? d.procs.map((p) => {
+                const source = OWNER_SOURCE_LABEL[p.ownerSource];
+                const owner = p.owner && p.owner !== "root" ? p.owner : "—";
+                return `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB) · 使用人 ${owner}${source ? `（${source}）` : ""}`;
+              }).join("\n")
             : "空闲";
           const aiCorePct = Number.isFinite(d.aiCore) ? `${d.aiCore}%` : "—";
           const metrics = `Die ID ${d.phyId}，HBM ${d.memPct}%，AI Core ${aiCorePct}`;
           const tip = `NPU ${d.npuId} Chip ${d.chipId} (Phy ${d.phyId})\nHBM: ${d.memUsed}/${d.memTotal} MB (${d.memPct}%)\nAI Core: ${aiCorePct} | Temp: ${d.temp}C | Power: ${d.power}W\n${procTip}`;
-          return `${rowLabels}<div class="die d-${d.state}" role="group" aria-label="${esc(metrics)}" data-tooltip="${esc(tip)}">
+          return `${rowLabels}<div class="die d-${d.state === "ccw" ? "busy" : d.state}" role="group" aria-label="${esc(metrics)}" data-tooltip="${esc(tip)}">
             <span class="d-id">${esc(d.phyId)}</span>
             <span class="d-pct d-hbm">${d.memPct}%</span>
             <span class="d-pct">${aiCorePct}</span>
@@ -584,13 +576,12 @@ function renderCard(h) {
   if (h.containers && h.containers.length) {
     const nonSched = h.containers.filter((c) => !c.isSched);
     const schedList = h.containers.filter((c) => c.isSched);
-    const owners = [...new Set(h.containers.flatMap((c) => c.owners ?? []))].sort().join("、") || "—";
-    const ownerChip = `<span class="chip c-owner" data-tooltip="占卡进程账号 ${esc(owners)}">使用人 ${esc(owners)}</span>`;
+    const owners = [...new Set(h.containers.flatMap((c) => c.owners ?? []))].filter((owner) => owner !== "root").sort().join("、") || "—";
+    const ownerChip = `<span class="chip c-owner" data-tooltip="占卡账号或容器名 ${esc(owners)}">使用人 ${esc(owners)}</span>`;
     const containerTip = (c) => `${c.container} | ${c.procNames.join(",")} | ${c.totalMemMB} MB\n使用人 ${c.owners?.join("、") || "—"}`;
     const chips = nonSched.map((c) => {
-      const cls = c.isCcw ? "c-ccw" : "";
       const procs = c.procNames.join(",");
-      return `<span class="chip ${cls}" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
+      return `<span class="chip" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
     });
     if (schedList.length === 1) {
       const c = schedList[0];
@@ -610,6 +601,7 @@ function renderCard(h) {
   const errHtml = h.error ? `<div class="err-box">${esc(h.error)}</div>` : "";
   const rawHtml = expanded && h.raw ? `<pre class="raw">${esc(h.raw)}</pre>` : "";
   const rawLabel = expanded ? "收起原始 npu-smi info" : "查看原始 npu-smi info";
+  const refreshTip = h.updatedAt ? `上次采集 ${fmtTime(h.updatedAt)}（${h.latencyMs || 0} ms）` : "尚未采集";
 
   return `<section class="card st-${esc(h.status)} ${expanded ? "expanded" : ""}" data-id="${esc(h.id)}">
     <div class="card-head">
@@ -620,10 +612,6 @@ function renderCard(h) {
       </div>
       <span class="badge b-${esc(h.status)}">${STATUS_LABEL[h.status] || esc(h.status)}${h.totalDies ? ` · 空闲 Die ${h.freeDies}/${h.totalDies}` : ""}</span>
     </div>
-    <div class="meta-line">
-      <span>账号: ${esc(h.user)} (${esc(h.account)})${h.smiSource ? ` · ${esc(h.smiSource)}` : ""}</span>
-      <span>${fmtTime(h.updatedAt)} (${h.latencyMs || 0}ms)</span>
-    </div>
     ${errHtml}
     ${diesHtml}
     <div class="containers">${containersHtml}</div>
@@ -632,7 +620,7 @@ function renderCard(h) {
         <span class="raw-label-full">${rawLabel}</span><span class="raw-label-short">${expanded ? "收起" : "原始"}</span>
       </button>
       ${renderHostResources(h.resources)}
-      <button class="link-btn refresh-one" data-id="${esc(h.id)}">刷新此机</button>
+      <button class="link-btn refresh-one" data-id="${esc(h.id)}" data-tooltip="${esc(refreshTip)}">刷新此机</button>
     </div>
     ${rawHtml}
   </section>`;

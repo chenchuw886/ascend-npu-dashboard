@@ -169,7 +169,7 @@ PIDS=$(printf '%s\\n' "$OUT" | awk -F'|' '/Process id/{in_p=1; next} in_p && NF>
 if [ -n "$PIDS" ]; then
   DMAP=$(docker ps --no-trunc --format '{{.ID}} {{.Names}}' 2>/dev/null)
   PID_LIST=$(printf '%s\\n' "$PIDS" | paste -sd, -)
-  declare -A OWNERS=()
+  declare -A OWNERS=() LABEL_OWNERS=()
   while read -r PROC_PID PROC_USER; do
     [ -n "$PROC_PID" ] && OWNERS["$PROC_PID"]="$PROC_USER"
   done < <(ps -o pid= -o euser:64= -p "$PID_LIST" 2>/dev/null)
@@ -180,7 +180,34 @@ if [ -n "$PIDS" ]; then
     if [ -n "$CID" ]; then
       CNAME=$(printf '%s\\n' "$DMAP" | awk -v id="$CID" '$1==id {print $2; exit}')
     fi
-    printf '%s\\t%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME" "\${OWNERS[$p]:-}"
+    OWNER=""
+    OWNER_SOURCE=""
+    if [ -n "$CNAME" ]; then
+      if [ -z "\${LABEL_OWNERS[$CID]+set}" ]; then
+        LABEL_OWNERS["$CID"]=$(docker inspect --format '{{with index .Config.Labels "owner"}}{{.}}{{end}}' "$CID" 2>/dev/null | tr -d '\\n\\r\\t')
+      fi
+      OWNER="\${LABEL_OWNERS[$CID]}"
+      if [ "$OWNER" = root ] || [ "$OWNER" = 0 ]; then
+        OWNER=""
+      fi
+      [ -z "$OWNER" ] || OWNER_SOURCE="label"
+    fi
+    if [ -z "$OWNER" ]; then
+      LOGIN_UID=""
+      read -r LOGIN_UID 2>/dev/null < "/proc/$p/loginuid" || :
+      if [[ "$LOGIN_UID" =~ ^[0-9]+$ && "$LOGIN_UID" != 0 && "$LOGIN_UID" != 4294967295 ]]; then
+        OWNER=$(getent passwd "$LOGIN_UID" 2>/dev/null | cut -d: -f1)
+        [ -z "$OWNER" ] || OWNER_SOURCE="login"
+      fi
+    fi
+    if [ -z "$OWNER" ]; then
+      PROC_OWNER="\${OWNERS[$p]:-}"
+      if [ -n "$PROC_OWNER" ] && [ "$PROC_OWNER" != root ] && [ "$PROC_OWNER" != 0 ]; then
+        OWNER="$PROC_OWNER"
+        OWNER_SOURCE="process"
+      fi
+    fi
+    printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME" "$OWNER" "$OWNER_SOURCE"
   done
 fi
 printf '__HOST_STATS__\\n'
@@ -223,7 +250,7 @@ function cpuUsagePct(previous, current) {
 }
 
 // ---- Parse npu-smi info + PID->container map ----
-function parseProbeOutput(rawStdout, preferredContainer) {
+function parseProbeOutput(rawStdout) {
   let text = rawStdout;
   let usedContainer = "";
   const statsMatch = text.match(/^__HOST_STATS__\r?\n([\s\S]*)$/m);
@@ -244,12 +271,13 @@ function parseProbeOutput(rawStdout, preferredContainer) {
   if (pidMapRaw) {
     for (const line of pidMapRaw.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const [pid, comm = "", container = "", owner = ""] = line.split("\t");
+      const [pid, comm = "", container = "", owner = "", ownerSource = ""] = line.split("\t");
       if (pid) {
         pidInfo.set(pid.trim(), {
           comm: comm.trim(),
           container: container.trim(),
           owner: owner.trim(),
+          ownerSource: ownerSource.trim(),
         });
       }
     }
@@ -356,7 +384,8 @@ function parseProbeOutput(rawStdout, preferredContainer) {
       if (!/^\d+$/.test(pid)) continue;
       const smiProcName = cols[2];
       const procMem = Number(cols[3]) || 0;
-      const extra = pidInfo.get(pid) || { comm: "", container: "", owner: "" };
+      const extra = pidInfo.get(pid) ?? {};
+      const owner = extra.owner && extra.owner !== "root" && extra.owner !== "0" ? extra.owner : "";
       const proc = {
         npuId,
         chipId,
@@ -365,7 +394,8 @@ function parseProbeOutput(rawStdout, preferredContainer) {
         name: smiProcName || extra.comm || "(unknown)",
         memMB: procMem,
         container: extra.container || "(host)",
-        owner: extra.owner,
+        owner: owner || extra.container || "",
+        ownerSource: owner ? extra.ownerSource || "process" : extra.container ? "container" : "",
       };
       procs.push(proc);
     }
@@ -387,7 +417,6 @@ function parseProbeOutput(rawStdout, preferredContainer) {
     const isBusy = hasProcs || d.memPct >= 15 || d.aiCore >= 10;
     const allSched =
       hasProcs && d.procs.every((p) => p.container.startsWith("npu_sched_"));
-    const hasCcw = hasProcs && d.procs.some((p) => p.container === preferredContainer);
 
     if (!isBusy) {
       d.state = "free";
@@ -396,8 +425,6 @@ function parseProbeOutput(rawStdout, preferredContainer) {
       if (allSched) {
         d.state = "sched";
         schedOnlyDies++;
-      } else if (hasCcw) {
-        d.state = "ccw";
       } else {
         d.state = "busy";
       }
@@ -413,7 +440,6 @@ function parseProbeOutput(rawStdout, preferredContainer) {
           owners: new Set(),
           totalMemMB: 0,
           isSched: p.container.startsWith("npu_sched_"),
-          isCcw: p.container === preferredContainer,
         });
       }
       const entry = containerSummary.get(p.container);
@@ -448,7 +474,6 @@ function parseProbeOutput(rawStdout, preferredContainer) {
       owners: [...c.owners].sort(),
       totalMemMB: c.totalMemMB,
       isSched: c.isSched,
-      isCcw: c.isCcw,
     }))
     .sort((a, b) => b.dies - a.dies || a.container.localeCompare(b.container));
 
@@ -628,7 +653,7 @@ class HostWorker {
       const conn = await this.ensureConnected();
       const script = buildProbeScript(this.cfg.smiContainer, this.cfg.preferredContainer, this.cfg.diskPath);
       const { stdout } = await execSsh(conn, script, EXEC_TIMEOUT_MS);
-      let parsed = parseProbeOutput(stdout, this.cfg.preferredContainer);
+      let parsed = parseProbeOutput(stdout);
 
       hostSample = parsed.hostSample;
 
@@ -636,7 +661,7 @@ class HostWorker {
       if (!parsed.ok && this.cfg.smiContainer !== null) {
         this.cfg.smiContainer = null;
         const retry = await execSsh(conn, buildProbeScript(null, this.cfg.preferredContainer, this.cfg.diskPath), EXEC_TIMEOUT_MS);
-        parsed = parseProbeOutput(retry.stdout, this.cfg.preferredContainer);
+        parsed = parseProbeOutput(retry.stdout);
       }
 
       const latencyMs = Date.now() - t0;
