@@ -357,6 +357,24 @@
   .card.expanded {
     grid-column: 1 / -1;
   }
+  .chip.c-owner { color: var(--text); }
+  .instant-tooltip {
+    position: fixed;
+    z-index: 50;
+    max-width: min(400px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    overflow: hidden;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #1b2430;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    color: var(--text);
+    font-size: 11px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
 </style>
 </head>
 <body>
@@ -382,7 +400,7 @@
     <div class="filters">
       <button class="btn flt-btn active" data-flt="all">全部</button>
       <button class="btn flt-btn" data-flt="usable">可立即使用 (空闲/npu_sched_)</button>
-      <button class="btn flt-btn" data-flt="free_die" title="有空闲 Die 或仅被 npu_sched_ 占用的 Die">有可用 Die</button>
+      <button class="btn flt-btn" data-flt="free_die" data-tooltip="有空闲 Die 或仅被 npu_sched_ 占用的 Die">有可用 Die</button>
       <button class="btn" id="hideCiBtn">隐藏 CI 机</button>
       <button class="btn" id="sortBtn">按可用度排序</button>
     </div>
@@ -398,6 +416,7 @@
 </div>
 
 <main id="grid"></main>
+<div id="hoverTip" class="instant-tooltip" role="tooltip" hidden></div>
 
 <script>
 const hostsMap = new Map();
@@ -408,6 +427,8 @@ let currentFilter = "all";
 let hideCi = false;
 let sortByAvail = false;
 const expandedIds = new Set();
+const hoverTip = document.getElementById("hoverTip");
+let hoverPoint = null;
 
 const STATUS_LABEL = {
   idle: "全空闲",
@@ -426,6 +447,39 @@ function esc(s) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+function syncTooltip() {
+  const target = hoverPoint && document.elementFromPoint(hoverPoint.x, hoverPoint.y)?.closest("[data-tooltip]");
+  if (!target) {
+    hoverTip.hidden = true;
+    return;
+  }
+  const text = target.dataset.tooltip;
+  if (hoverTip.textContent !== text) hoverTip.textContent = text;
+  hoverTip.hidden = false;
+  const { width, height } = hoverTip.getBoundingClientRect();
+  const { x, y } = hoverPoint;
+  hoverTip.style.left = Math.max(8, Math.min(x + 12, innerWidth - width - 8)) + "px";
+  hoverTip.style.top = (y + height + 20 <= innerHeight ? y + 12 : Math.max(8, y - height - 12)) + "px";
+}
+
+function trackTooltip(event) {
+  if (event.pointerType === "touch") return;
+  hoverPoint = { x: event.clientX, y: event.clientY };
+  syncTooltip();
+}
+
+function clearTooltip() {
+  hoverPoint = null;
+  hoverTip.hidden = true;
+}
+
+document.addEventListener("pointerover", trackTooltip);
+document.addEventListener("pointermove", trackTooltip);
+document.documentElement.addEventListener("pointerleave", clearTooltip);
+window.addEventListener("blur", clearTooltip);
+window.addEventListener("scroll", syncTooltip, { passive: true });
+window.addEventListener("resize", syncTooltip);
 
 function fmtTime(ts) {
   if (!ts) return "--:--:--";
@@ -496,10 +550,10 @@ function renderHostResources(resources) {
   return `<div class="host-resources">${metrics.map(([label, pct, detail]) => {
     const fill = Number.isFinite(pct) ? `${pct}%` : null;
     const value = fill ?? "—";
-    return `<span class="resource-gauge" role="img" aria-label="${esc(detail)} ${value}" title="${esc(detail)} ${value}">
+    return `<span class="resource-gauge" role="img" aria-label="${esc(detail)} ${value}" data-tooltip="${esc(detail)} ${value}">
       <i class="resource-ring" style="--fill:${fill ?? "0%"}"></i>${label} <b>${value}</b>
     </span>`;
-  }).join("")}<span class="resource-gauge" title="${esc(diskTip)}">磁盘 <b>${diskFree}</b></span></div>`;
+  }).join("")}<span class="resource-gauge" data-tooltip="${esc(diskTip)}">磁盘 <b>${diskFree}</b></span></div>`;
 }
 
 function renderCard(h) {
@@ -512,12 +566,12 @@ function renderCard(h) {
             ? `<div class="die-key${rowOffset === 4 ? " die-key-narrow" : ""}" aria-hidden="true"><span>Die ID</span><span>HBM</span><span>AI Core</span></div>`
             : "";
           const procTip = d.procs.length
-            ? d.procs.map((p) => `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB)`).join("\n")
+            ? d.procs.map((p) => `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB) · 使用人 ${p.owner || "—"}`).join("\n")
             : "空闲";
           const aiCorePct = Number.isFinite(d.aiCore) ? `${d.aiCore}%` : "—";
           const metrics = `Die ID ${d.phyId}，HBM ${d.memPct}%，AI Core ${aiCorePct}`;
           const tip = `NPU ${d.npuId} Chip ${d.chipId} (Phy ${d.phyId})\nHBM: ${d.memUsed}/${d.memTotal} MB (${d.memPct}%)\nAI Core: ${aiCorePct} | Temp: ${d.temp}C | Power: ${d.power}W\n${procTip}`;
-          return `${rowLabels}<div class="die d-${d.state}" role="group" aria-label="${esc(metrics)}" title="${esc(tip)}">
+          return `${rowLabels}<div class="die d-${d.state}" role="group" aria-label="${esc(metrics)}" data-tooltip="${esc(tip)}">
             <span class="d-id">${esc(d.phyId)}</span>
             <span class="d-pct d-hbm">${d.memPct}%</span>
             <span class="d-pct">${aiCorePct}</span>
@@ -530,23 +584,27 @@ function renderCard(h) {
   if (h.containers && h.containers.length) {
     const nonSched = h.containers.filter((c) => !c.isSched);
     const schedList = h.containers.filter((c) => c.isSched);
+    const owners = [...new Set(h.containers.flatMap((c) => c.owners ?? []))].sort().join("、") || "—";
+    const ownerChip = `<span class="chip c-owner" data-tooltip="占卡进程账号 ${esc(owners)}">使用人 ${esc(owners)}</span>`;
+    const containerTip = (c) => `${c.container} | ${c.procNames.join(",")} | ${c.totalMemMB} MB\n使用人 ${c.owners?.join("、") || "—"}`;
     const chips = nonSched.map((c) => {
       const cls = c.isCcw ? "c-ccw" : "";
       const procs = c.procNames.join(",");
-      return `<span class="chip ${cls}" title="${esc(c.container)} | ${esc(procs)} | ${c.totalMemMB} MB">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
+      return `<span class="chip ${cls}" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
     });
     if (schedList.length === 1) {
       const c = schedList[0];
-      const procs = c.procNames.join(",");
-      chips.push(`<span class="chip c-sched" title="${esc(c.container)} | ${esc(procs)} | ${c.totalMemMB} MB">${esc(c.container)} · ${c.dies} Die</span>`);
+      chips.push(`<span class="chip c-sched" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die</span>`);
     } else if (schedList.length > 1) {
       const occupiedDies = h.dies.filter((d) => d.procs.some((p) => p.container.startsWith("npu_sched_"))).length;
-      const tip = schedList.map((c) => `${c.container} (${c.dies} Die, ${c.totalMemMB}MB)`).join("\n");
-      chips.push(`<span class="chip c-sched" title="${esc(tip)}">npu_sched_* × ${schedList.length} 个容器 · ${occupiedDies} Die</span>`);
+      const tip = schedList.map((c) => `${c.container} (${c.dies} Die, ${c.totalMemMB}MB) · 使用人 ${c.owners?.join("、") || "—"}`).join("\n");
+      chips.push(`<span class="chip c-sched" data-tooltip="${esc(tip)}">npu_sched_* × ${schedList.length} 个容器 · ${occupiedDies} Die</span>`);
     }
-    containersHtml = chips.join("");
+    containersHtml = ownerChip + chips.join("");
   } else if (h.status === "idle") {
     containersHtml = `<span class="chip c-free">当前无占卡进程</span>`;
+  } else if (h.busyDies > 0) {
+    containersHtml = `<span class="chip c-owner" data-tooltip="当前没有可关联的占卡进程账号">使用人 —</span>`;
   }
 
   const errHtml = h.error ? `<div class="err-box">${esc(h.error)}</div>` : "";
@@ -570,7 +628,7 @@ function renderCard(h) {
     ${diesHtml}
     <div class="containers">${containersHtml}</div>
     <div class="card-foot">
-      <button class="link-btn toggle-raw" data-id="${esc(h.id)}" aria-label="${rawLabel}" title="${rawLabel}">
+      <button class="link-btn toggle-raw" data-id="${esc(h.id)}" aria-label="${rawLabel}" data-tooltip="${rawLabel}">
         <span class="raw-label-full">${rawLabel}</span><span class="raw-label-short">${expanded ? "收起" : "原始"}</span>
       </button>
       ${renderHostResources(h.resources)}
@@ -601,6 +659,7 @@ function renderGrid() {
     list.sort((a, b) => Number(a.id) - Number(b.id));
   }
   document.getElementById("grid").innerHTML = list.map(renderCard).join("");
+  syncTooltip();
 }
 
 document.getElementById("grid").addEventListener("click", (e) => {

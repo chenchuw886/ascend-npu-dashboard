@@ -168,6 +168,11 @@ printf '__PIDMAP__\\n'
 PIDS=$(printf '%s\\n' "$OUT" | awk -F'|' '/Process id/{in_p=1; next} in_p && NF>=5 {gsub(/^[ \\t]+|[ \\t]+$/, "", $3); if ($3 ~ /^[0-9]+$/) print $3}' | sort -u)
 if [ -n "$PIDS" ]; then
   DMAP=$(docker ps --no-trunc --format '{{.ID}} {{.Names}}' 2>/dev/null)
+  PID_LIST=$(printf '%s\\n' "$PIDS" | paste -sd, -)
+  declare -A OWNERS=()
+  while read -r PROC_PID PROC_USER; do
+    [ -n "$PROC_PID" ] && OWNERS["$PROC_PID"]="$PROC_USER"
+  done < <(ps -o pid= -o euser:64= -p "$PID_LIST" 2>/dev/null)
   for p in $PIDS; do
     COMM=$(tr -d '\\n\\r' < "/proc/$p/comm" 2>/dev/null)
     CID=$(grep -oE '[0-9a-f]{64}' "/proc/$p/cgroup" 2>/dev/null | head -n 1)
@@ -175,7 +180,7 @@ if [ -n "$PIDS" ]; then
     if [ -n "$CID" ]; then
       CNAME=$(printf '%s\\n' "$DMAP" | awk -v id="$CID" '$1==id {print $2; exit}')
     fi
-    printf '%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME"
+    printf '%s\\t%s\\t%s\\t%s\\n' "$p" "$COMM" "$CNAME" "\${OWNERS[$p]:-}"
   done
 fi
 printf '__HOST_STATS__\\n'
@@ -239,11 +244,12 @@ function parseProbeOutput(rawStdout, preferredContainer) {
   if (pidMapRaw) {
     for (const line of pidMapRaw.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      const [pid, comm = "", container = ""] = line.split("\t");
+      const [pid, comm = "", container = "", owner = ""] = line.split("\t");
       if (pid) {
         pidInfo.set(pid.trim(), {
           comm: comm.trim(),
           container: container.trim(),
+          owner: owner.trim(),
         });
       }
     }
@@ -350,7 +356,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
       if (!/^\d+$/.test(pid)) continue;
       const smiProcName = cols[2];
       const procMem = Number(cols[3]) || 0;
-      const extra = pidInfo.get(pid) || { comm: "", container: "" };
+      const extra = pidInfo.get(pid) || { comm: "", container: "", owner: "" };
       const proc = {
         npuId,
         chipId,
@@ -359,6 +365,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
         name: smiProcName || extra.comm || "(unknown)",
         memMB: procMem,
         container: extra.container || "(host)",
+        owner: extra.owner,
       };
       procs.push(proc);
     }
@@ -403,6 +410,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
           container: p.container,
           dies: 0,
           procNames: new Set(),
+          owners: new Set(),
           totalMemMB: 0,
           isSched: p.container.startsWith("npu_sched_"),
           isCcw: p.container === preferredContainer,
@@ -414,6 +422,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
         seenContainersOnDie.add(p.container);
       }
       entry.procNames.add(p.name);
+      if (p.owner) entry.owners.add(p.owner);
       entry.totalMemMB += p.memMB;
     }
   }
@@ -436,6 +445,7 @@ function parseProbeOutput(rawStdout, preferredContainer) {
       container: c.container,
       dies: c.dies,
       procNames: [...c.procNames],
+      owners: [...c.owners].sort(),
       totalMemMB: c.totalMemMB,
       isSched: c.isSched,
       isCcw: c.isCcw,
