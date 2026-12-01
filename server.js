@@ -265,15 +265,11 @@ function parseProbeOutput(rawStdout) {
 
   let section = "header";
   let pendingTop = null;
+  let usesNpuId = false;
 
   for (const line of lines) {
     if (line.includes("Process id") && line.includes("Process name")) {
       section = "procs";
-      pendingTop = null;
-      continue;
-    }
-    if (line.includes("NPU") && line.includes("Health")) {
-      section = "dies";
       pendingTop = null;
       continue;
     }
@@ -286,34 +282,45 @@ function parseProbeOutput(rawStdout) {
       .slice(1, -1)
       .map((s) => s.trim());
 
+    if (cols[0] === "NPU ID" && cols[1] === "Name" && cols[2] === "Health") {
+      usesNpuId = true;
+      section = "dies";
+      pendingTop = null;
+      continue;
+    }
+    if (cols[0]?.startsWith("NPU") && cols[1] === "Health") {
+      usesNpuId = false;
+      section = "dies";
+      pendingTop = null;
+      continue;
+    }
+
     if (section === "dies" && cols.length >= 3) {
-      // Distinguish top row (NPU + Name | Health | Power Temp Hugepages)
-      // vs bottom row (Chip + Phy-ID | Bus-Id | AICore Mem HBM)
-      if (!pendingTop) {
+      // A5 has separate NPU ID and Name columns, followed by a metrics row
+      // with both columns blank. A3 reports Chip and Phy-ID on its metrics row.
+      if (!pendingTop || (usesNpuId && cols[0])) {
         const left = cols[0].split(/\s+/);
         const npuId = left[0];
-        const name = left.slice(1).join(" ");
-        const health = cols[1];
-        const right = cols[2].split(/\s+/);
-        const power = right[0] || "-";
-        const temp = right[1] || "-";
         if (/^\d+$/.test(npuId)) {
-          pendingTop = { npuId, name, health, power, temp };
+          const name = usesNpuId ? cols[1] : left.slice(1).join(" ");
+          const health = usesNpuId ? cols[2] : cols[1];
+          const [power = "-", temp = "-"] = (usesNpuId ? cols[3] ?? "" : cols[2]).split(/\s+/);
+          pendingTop = { npuId, name, health, power: power || "-", temp };
         }
       } else {
+        if (usesNpuId && (cols[1] || cols.length < 4)) continue;
         const left = cols[0].split(/\s+/);
-        const chipId = left[0] || "0";
-        const phyId = left[1] ?? left[0] ?? "0";
-        const busId = cols[1];
-        // Parse: "<aicore> <memUsed> / <memTotal> <hbmUsed> / <hbmTotal>"
-        // Handles "64945/ 65536" or "3267 / 65536"
-        const slashNums = [...cols[2].matchAll(/(\d+)\s*\/\s*(\d+)/g)].map((m) => [
+        const chipId = usesNpuId ? null : left[0] || "0";
+        const phyId = usesNpuId ? null : left[1] ?? left[0] ?? "0";
+        const busId = usesNpuId ? cols[2] : cols[1];
+        const metrics = usesNpuId ? cols[3] : cols[2];
+        const slashNums = [...metrics.matchAll(/(\d+)\s*\/\s*(\d+)/g)].map((m) => [
           Number(m[1]),
           Number(m[2]),
         ]);
-        // A leading memory ratio can appear when AI Core utilization is unavailable.
-        const aiCoreMatch = cols[2].match(/^(\d{1,3})%?(?=\s|$)(?!\s*\/)/);
-        const aiCore = aiCoreMatch && Number(aiCoreMatch[1]) <= 100 ? Number(aiCoreMatch[1]) : null;
+        // A leading memory ratio can appear when utilization is unavailable.
+        const utilMatch = metrics.match(/^(\d{1,3})%?(?=\s|$)(?!\s*\/)/);
+        const utilization = utilMatch && Number(utilMatch[1]) <= 100 ? Number(utilMatch[1]) : null;
 
         let memUsed = 0;
         let memTotal = 0;
@@ -325,7 +332,7 @@ function parseProbeOutput(rawStdout) {
         const memPct = memTotal > 0 ? Math.round((memUsed / memTotal) * 100) : 0;
 
         dies.push({
-          key: `${pendingTop.npuId}:${chipId}`,
+          key: usesNpuId ? pendingTop.npuId : `${pendingTop.npuId}:${chipId}`,
           npuId: pendingTop.npuId,
           chipId,
           phyId,
@@ -334,7 +341,7 @@ function parseProbeOutput(rawStdout) {
           power: pendingTop.power,
           temp: pendingTop.temp,
           busId,
-          aiCore,
+          ...(usesNpuId ? { npuUtil: utilization } : { aiCore: utilization }),
           memUsed,
           memTotal,
           memPct,
@@ -345,7 +352,7 @@ function parseProbeOutput(rawStdout) {
     } else if (section === "procs" && cols.length >= 4) {
       const left = cols[0].split(/\s+/);
       const npuId = left[0];
-      const chipId = left.length >= 2 ? left[1] : "0";
+      const chipId = usesNpuId ? null : left[1] ?? "0";
       const pid = cols[1];
       if (!/^\d+$/.test(pid)) continue;
       const smiProcName = cols[2];
@@ -354,7 +361,7 @@ function parseProbeOutput(rawStdout) {
       const proc = {
         npuId,
         chipId,
-        key: `${npuId}:${chipId}`,
+        key: usesNpuId ? npuId : `${npuId}:${chipId}`,
         pid,
         name: smiProcName || extra.comm || "(unknown)",
         memMB: procMem,
@@ -362,6 +369,10 @@ function parseProbeOutput(rawStdout) {
       };
       procs.push(proc);
     }
+  }
+
+  if (dies.length === 0) {
+    return { ok: false, usedContainer, hostSample, error: "No device rows parsed from npu-smi info", raw: smiRaw };
   }
 
   const dieByKey = new Map(dies.map((d) => [d.key, d]));
@@ -377,7 +388,7 @@ function parseProbeOutput(rawStdout) {
 
   for (const d of dies) {
     const hasProcs = d.procs.length > 0;
-    const isBusy = hasProcs || d.memPct >= 15 || d.aiCore >= 10;
+    const isBusy = hasProcs || d.memPct >= 15 || (d.npuUtil ?? d.aiCore) >= 10;
     const allSched =
       hasProcs && d.procs.every((p) => p.container.startsWith("npu_sched_"));
 
@@ -442,6 +453,7 @@ function parseProbeOutput(rawStdout) {
     usedContainer,
     hostSample,
     status,
+    usesNpuId,
     totalDies,
     freeDies,
     busyDies,
@@ -629,6 +641,7 @@ class HostWorker {
         this.cfg.smiContainer = parsed.usedContainer;
         Object.assign(this.state, {
           status: parsed.status,
+          usesNpuId: parsed.usesNpuId,
           totalDies: parsed.totalDies,
           freeDies: parsed.freeDies,
           busyDies: parsed.busyDies,

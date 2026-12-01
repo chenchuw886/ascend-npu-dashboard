@@ -161,6 +161,7 @@
     align-items: center;
     gap: 7px;
     flex-wrap: wrap;
+    min-width: 0;
   }
   .host-num {
     font-size: 16px;
@@ -171,6 +172,18 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 11px;
     color: var(--muted);
+  }
+  .host-model {
+    max-width: 100%;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .badge {
     font-size: 11px;
@@ -402,7 +415,7 @@
     <div class="filters">
       <button class="btn flt-btn active" data-flt="all">全部</button>
       <button class="btn flt-btn" data-flt="usable">可立即使用 (空闲/npu_sched_)</button>
-      <button class="btn flt-btn" data-flt="free_die" data-tooltip="有空闲 Die 或仅被 npu_sched_ 占用的 Die">有可用 Die</button>
+      <button class="btn flt-btn" data-flt="free_die" data-tooltip="有空闲或仅被 npu_sched_ 占用的 Die 或 NPU">有可用设备</button>
       <button class="btn" id="hideCiBtn">隐藏 CI 机</button>
       <button class="btn" id="sortBtn">按可用度排序</button>
     </div>
@@ -410,7 +423,7 @@
 </header>
 
 <div class="legend">
-  <span><i class="sw" style="background:var(--free)"></i>空闲 Die</span>
+  <span><i class="sw" style="background:var(--free)"></i>空闲</span>
   <span><i class="sw" style="background:var(--sched)"></i>仅 npu_sched_ 占用</span>
   <span><i class="sw" style="background:var(--busy)"></i>其他任务占用</span>
   <span style="margin-left:auto" id="memInfo">本机内存: --</span>
@@ -506,17 +519,21 @@ function updateControls() {
 function renderSummary() {
   const list = [...hostsMap.values()];
   let idle = 0, sched = 0, partial = 0, busy = 0, err = 0;
-  let totalDies = 0, freeDies = 0, schedDies = 0;
+  const dieCounts = { total: 0, free: 0, sched: 0 };
+  const npuCounts = { total: 0, free: 0, sched: 0 };
   for (const h of list) {
     if (h.status === "idle") idle++;
     else if (h.status === "sched_only") sched++;
     else if (h.status === "partial") partial++;
     else if (h.status === "busy") busy++;
     else if (h.status === "error") err++;
-    totalDies += h.totalDies || 0;
-    freeDies += h.freeDies || 0;
-    schedDies += h.schedOnlyDies || 0;
+    const counts = h.usesNpuId ? npuCounts : dieCounts;
+    counts.total += h.totalDies || 0;
+    counts.free += h.freeDies || 0;
+    counts.sched += h.schedOnlyDies || 0;
   }
+  const deviceStats = (unit, counts) =>
+    `<span>${unit} 总数 <b>${counts.total}</b> · 空闲 <b>${counts.free}</b> · 仅 npu_sched_ 占用 <b>${counts.sched}</b></span>`;
   document.getElementById("summaryStats").innerHTML = `
     <span>机器: <b>${list.length}</b></span>
     <span class="c-free">全空闲: <b>${idle}</b></span>
@@ -524,7 +541,8 @@ function renderSummary() {
     <span class="c-partial">部分空闲: <b>${partial}</b></span>
     <span class="c-busy">满载: <b>${busy}</b></span>
     ${err ? `<span style="color:#d8b4fe">异常: <b>${err}</b></span>` : ""}
-    <span>Die 总数 <b>${totalDies}</b> · 空闲 <b>${freeDies}</b> · 仅 npu_sched_ 占用 <b>${schedDies}</b></span>
+    ${dieCounts.total || !npuCounts.total ? deviceStats("Die", dieCounts) : ""}
+    ${npuCounts.total ? deviceStats("NPU", npuCounts) : ""}
   `;
 }
 
@@ -563,23 +581,31 @@ function formatContainerMemory(memMB) {
 
 function renderCard(h) {
   const expanded = expandedIds.has(h.id);
+  const models = [...new Set((h.dies ?? [])
+    .map((d) => d.name?.trim())
+    .filter((name) => name && !/^(?:-|N\/?A)$/i.test(name)))].join(" / ");
+  const unit = h.usesNpuId ? "NPU" : "Die";
+  const utilLabel = h.usesNpuId ? "NPU Util" : "AI Core";
   const diesHtml = h.dies && h.dies.length
     ? `<div class="dies-grid">${h.dies
         .map((d, index) => {
           const rowOffset = index % 8;
           const rowLabels = rowOffset === 0 || rowOffset === 4
-            ? `<div class="die-key${rowOffset === 4 ? " die-key-narrow" : ""}" aria-hidden="true"><span>Die ID</span><span>HBM</span><span>AI Core</span></div>`
+            ? `<div class="die-key${rowOffset === 4 ? " die-key-narrow" : ""}" aria-hidden="true"><span>${unit} ID</span><span>HBM</span><span>${utilLabel}</span></div>`
             : "";
           const procTip = d.procs.length
             ? d.procs.map((p) => `${p.container} (${p.name} PID ${p.pid} ${p.memMB}MB)`).join("\n")
             : "空闲";
-          const aiCorePct = Number.isFinite(d.aiCore) ? `${d.aiCore}%` : "—";
-          const metrics = `Die ID ${d.phyId}，HBM ${d.memPct}%，AI Core ${aiCorePct}`;
-          const tip = `NPU ${d.npuId} Chip ${d.chipId} (Phy ${d.phyId})\nHBM: ${d.memUsed}/${d.memTotal} MB (${d.memPct}%)\nAI Core: ${aiCorePct} | Temp: ${d.temp}C | Power: ${d.power}W\n${procTip}`;
+          const id = h.usesNpuId ? d.npuId : d.phyId;
+          const utilization = h.usesNpuId ? d.npuUtil : d.aiCore;
+          const utilPct = Number.isFinite(utilization) ? `${utilization}%` : "—";
+          const device = h.usesNpuId ? `NPU ID ${id}` : `NPU ${d.npuId} Chip ${d.chipId} (Phy ${id})`;
+          const metrics = `${unit} ID ${id}，HBM ${d.memPct}%，${utilLabel} ${utilPct}`;
+          const tip = `${device}\nHBM: ${d.memUsed}/${d.memTotal} MB (${d.memPct}%)\n${utilLabel}: ${utilPct} | Temp: ${d.temp}C | Power: ${d.power}W\n${procTip}`;
           return `${rowLabels}<div class="die d-${d.state === "ccw" ? "busy" : d.state}" role="group" aria-label="${esc(metrics)}" data-tooltip="${esc(tip)}">
-            <span class="d-id">${esc(d.phyId)}</span>
+            <span class="d-id">${esc(id)}</span>
             <span class="d-pct d-hbm">${d.memPct}%</span>
-            <span class="d-pct">${aiCorePct}</span>
+            <span class="d-pct">${utilPct}</span>
           </div>`;
         })
         .join("")}</div>`
@@ -592,15 +618,15 @@ function renderCard(h) {
     const containerTip = (c) => `${c.container} | ${c.procNames.join(",")} | ${formatContainerMemory(c.totalMemMB)}`;
     const chips = nonSched.map((c) => {
       const procs = c.procNames.join(",");
-      return `<span class="chip" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die (${esc(procs)})</span>`;
+      return `<span class="chip" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} ${unit} (${esc(procs)})</span>`;
     });
     if (schedList.length === 1) {
       const c = schedList[0];
-      chips.push(`<span class="chip c-sched" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} Die</span>`);
+      chips.push(`<span class="chip c-sched" data-tooltip="${esc(containerTip(c))}">${esc(c.container)} · ${c.dies} ${unit}</span>`);
     } else if (schedList.length > 1) {
       const occupiedDies = h.dies.filter((d) => d.procs.some((p) => p.container.startsWith("npu_sched_"))).length;
-      const tip = schedList.map((c) => `${c.container} (${c.dies} Die, ${formatContainerMemory(c.totalMemMB)})`).join("\n");
-      chips.push(`<span class="chip c-sched" data-tooltip="${esc(tip)}">npu_sched_* × ${schedList.length} 个容器 · ${occupiedDies} Die</span>`);
+      const tip = schedList.map((c) => `${c.container} (${c.dies} ${unit}, ${formatContainerMemory(c.totalMemMB)})`).join("\n");
+      chips.push(`<span class="chip c-sched" data-tooltip="${esc(tip)}">npu_sched_* × ${schedList.length} 个容器 · ${occupiedDies} ${unit}</span>`);
     }
     containersHtml = chips.join("");
   } else if (h.status === "idle") {
@@ -619,8 +645,9 @@ function renderCard(h) {
         <span class="host-num">#${esc(h.id)}</span>
         <span class="host-ip">${esc(h.ip)}</span>
         ${h.isCi ? `<span class="badge b-ci">CI 编译机</span>` : ""}
+        ${models ? `<span class="host-model" data-tooltip="NPU 型号 ${esc(models)}">${esc(models)}</span>` : ""}
       </div>
-      <span class="badge b-${esc(h.status)}">${STATUS_LABEL[h.status] || esc(h.status)}${h.totalDies ? ` · 空闲 Die ${h.freeDies}/${h.totalDies}` : ""}</span>
+      <span class="badge b-${esc(h.status)}">${STATUS_LABEL[h.status] || esc(h.status)}${h.totalDies ? ` · 空闲 ${unit} ${h.freeDies}/${h.totalDies}` : ""}</span>
     </div>
     ${errHtml}
     ${diesHtml}
